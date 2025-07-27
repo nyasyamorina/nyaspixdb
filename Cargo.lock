@@ -117,6 +117,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "pretty_env_logger",
+ "regex",
  "serde_json",
  "singletonzip-rs",
 ]

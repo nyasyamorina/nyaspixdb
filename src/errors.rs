@@ -17,3 +17,6 @@ pub enum SaveDatabaseError {
     JsonError(serde_json::Error),
     FinishError(std::io::Error),
 }
+
+#[derive(Debug)]
+pub struct DatabaseFormatError {}

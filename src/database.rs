@@ -5,13 +5,14 @@ use serde_json::{
 };
 
 use crate::errors::{
-    LoadDatabaseError, SaveDatabaseError,
+    DatabaseFormatError, LoadDatabaseError, SaveDatabaseError
 };
 
 pub type JsonObject = JsonMap<String, JsonValue>;
 
 
 pub struct Database {
+    pub changed: bool,
     entry: JsonObject,
 }
 impl Database {
@@ -20,7 +21,7 @@ impl Database {
         entry.insert("artworks".to_string(), JsonValue::Object(JsonObject::new()));
         entry.insert("tag_translations".to_string(), JsonValue::Object(JsonObject::new()));
         entry.insert("image_infomations".to_string(), JsonValue::Object(JsonObject::new()));
-        Self { entry }
+        Self { changed: false, entry }
     }
 
     pub fn load(path: &Path) -> Result<Self, LoadDatabaseError> {
@@ -28,15 +29,7 @@ impl Database {
             .map_err(|err| LoadDatabaseError::FileError(err))?;
         let entry: JsonObject = serde_json::from_reader(r)
             .map_err(|err| LoadDatabaseError::JsonError(err))?;
-        Ok(Self { entry })
-    }
-
-    pub fn load_or_new(path: &Path) -> Result<Self, LoadDatabaseError> {
-        if path.is_file() {
-            Self::load(path)
-        } else {
-            Ok(Self::new())
-        }
+        Ok(Self { changed: false, entry })
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SaveDatabaseError> {
@@ -48,4 +41,42 @@ impl Database {
             .map_err(|err| SaveDatabaseError::FinishError(err))?;
         Ok(())
     }
+
+    pub fn artworks_mut(&mut self) -> Result<Artworks, DatabaseFormatError> {
+        self.get_or_put_object("artworks")
+            .map(|o| Artworks { entry: o })
+    }
+
+    pub fn tag_translations_mut(&mut self) -> Result<TagTranslations, DatabaseFormatError> {
+        self.get_or_put_object("tag_translations")
+            .map(|o| TagTranslations { entry: o })
+    }
+
+    pub fn image_infomations_mut(&mut self) -> Result<ImageInfomations, DatabaseFormatError> {
+        self.get_or_put_object("image_infomations")
+            .map(|o| ImageInfomations { entry: o })
+    }
+
+    fn get_or_put_object(&mut self, key: &str) -> Result<&mut JsonObject, DatabaseFormatError> {
+        self.entry.entry(key)
+            .or_insert_with(|| {
+                self.changed = true;
+                JsonValue::Object(JsonObject::new())
+            })
+            .as_object_mut()
+            .ok_or(DatabaseFormatError {})
+    }
+}
+
+
+pub struct Artworks<'a> {
+    entry: &'a mut JsonObject,
+}
+
+pub struct TagTranslations<'a> {
+    entry: &'a mut JsonObject,
+}
+
+pub struct ImageInfomations<'a> {
+    entry: &'a mut JsonObject,
 }
