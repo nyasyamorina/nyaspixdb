@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::errors::{
     UnexpectArg,
     ExecError,
@@ -22,7 +24,7 @@ impl Noop {
     fn parse_args(&mut self, args: &[String]) -> Result<(), UnexpectArg> {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
-            if is_arg_with_short(&arg, "help") {
+            if is_arg_with_short(arg, "help") {
                 self.help = true;
             } else {
                 return Err(UnexpectArg(arg.clone()));
@@ -59,6 +61,8 @@ pub struct Update {
     pub help: bool,
     pub pixiv: Option<String>,
     pub database: Option<String>,
+    pub timeout: u32,
+    pub retries: u32,
 }
 impl Default for Update {
     fn default() -> Self {
@@ -66,6 +70,8 @@ impl Default for Update {
             help: false,
             pixiv: None,
             database: None,
+            timeout: 30,
+            retries: 4,
         };
     }
 }
@@ -75,10 +81,14 @@ impl Update {
         while let Some(arg) = iter.next() {
             if is_arg_with_short(&arg, "help") {
                 self.help = true;
-            } else if is_arg_with_short(&arg, "pixiv") {
+            } else if is_arg_with_short(arg, "pixiv") {
                 self.pixiv = iter.next().map(|s| s.clone());
-            } else if is_arg_with_short(&arg, "database") {
+            } else if is_arg_with_short(arg, "database") {
                 self.database = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "timeout") {
+                self.timeout = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
+            } else if is_arg_with_short(arg, "retries") {
+                self.retries = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
             } else {
                 return Err(UnexpectArg(arg.clone()));
             }
@@ -98,7 +108,6 @@ impl Update {
 
     fn get_config(self) -> Result<UpdateConfig, ExecError> {
         Ok(UpdateConfig {
-            database: self.database.unwrap_or_else(|| "pixdb.json.zip".to_string()),
             pixiv: match self.pixiv {
                 Some(p) => p,
                 None => std::env::var("pixiv").map_err(|err| {
@@ -113,6 +122,9 @@ impl Update {
                     ExecError {}
                 })?
             },
+            database: self.database.unwrap_or_else(|| "pixdb.json.zip".to_string()),
+            timeout: Duration::from_secs(self.timeout as u64),
+            retries: self.retries,
         })
     }
 
@@ -125,6 +137,8 @@ Arguments:
   -h, --help        Print this help
   -p, --pixiv       Path to pixiv folder (lookup for "pixiv" in environment variables if not set)
   -d, --database    Path to database (create if not exist, default: "pixdb.json.zip")
+  -t, --timeout     Retry if timeout is reached (sec, default: 30)
+  -r, --retries     Reaching the maximum number of retries will interrupt the update (default: 4)
         "#);
     }
 }
@@ -149,11 +163,11 @@ impl Search {
     fn parse_args(&mut self, args: &[String]) -> Result<(), UnexpectArg> {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
-            if is_arg_with_short(&arg, "help") {
+            if is_arg_with_short(arg, "help") {
                 self.help = true;
-            } else if is_arg_with_short(&arg, "pixiv") {
+            } else if is_arg_with_short(arg, "pixiv") {
                 self.pixiv = iter.next().map(|s| s.clone());
-            } else if is_arg_with_short(&arg, "database") {
+            } else if is_arg_with_short(arg, "database") {
                 self.database = iter.next().map(|s| s.clone());
             } else {
                 return Err(UnexpectArg(arg.clone()));
@@ -174,7 +188,6 @@ pub enum Command {
     Update(Update),
     Search(Search),
 }
-
 impl Command {
     pub fn parse(args: std::env::Args) -> Result<Self, UnexpectArg> {
         let args = args.collect::<Vec<_>>();

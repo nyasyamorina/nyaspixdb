@@ -4,19 +4,17 @@ mod update;
 mod search;
 mod commands;
 
-use crate::errors::UnexpectArg;
+use crate::errors::ExecError;
 use crate::commands::Command;
 #[macro_use] extern crate log;
 
 
-fn main() {
+fn main() -> Result<(), ExecError> {
     pretty_env_logger::init();
-    let command = match Command::parse(std::env::args()) {
-        Ok(c) => c,
-        Err(UnexpectArg(a)) => {
-            error!("unexpect arg: \"{}\"", a);
-            return;
-        },
-    };
-    command.exec().unwrap();
+    let command = Command::parse(std::env::args())
+        .map_err(|e| {
+            error!("unexpect arg: \"{}\"", e.0);
+            ExecError {}
+        })?;
+    command.exec()
 }
