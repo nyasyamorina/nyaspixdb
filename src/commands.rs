@@ -7,6 +7,7 @@ use crate::errors::{
 use crate::update::{
     self,
     Config as UpdateConfig,
+    UpdateStrategy,
 };
 
 
@@ -63,6 +64,8 @@ pub struct Update {
     pub database: Option<String>,
     pub timeout: u32,
     pub retries: u32,
+    pub update_artworks: UpdateStrategy,
+    pub update_images: UpdateStrategy,
 }
 impl Default for Update {
     fn default() -> Self {
@@ -72,6 +75,8 @@ impl Default for Update {
             database: None,
             timeout: 30,
             retries: 4,
+            update_artworks: UpdateStrategy::New,
+            update_images: UpdateStrategy::New,
         };
     }
 }
@@ -89,6 +94,10 @@ impl Update {
                 self.timeout = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
             } else if is_arg_with_short(arg, "retries") {
                 self.retries = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
+            } else if is_arg(arg, "update-artworks") {
+                self.update_artworks = iter.next().and_then(|s| UpdateStrategy::from_arg(s)).ok_or_else(||  UnexpectArg(arg.clone()))?;
+            } else if is_arg(arg, "update-images") {
+                self.update_images = iter.next().and_then(|s| UpdateStrategy::from_arg(s)).ok_or_else(||  UnexpectArg(arg.clone()))?;
             } else {
                 return Err(UnexpectArg(arg.clone()));
             }
@@ -125,6 +134,8 @@ impl Update {
             database: self.database.unwrap_or_else(|| "pixdb.json.zip".to_string()),
             timeout: Duration::from_secs(self.timeout as u64),
             retries: self.retries,
+            update_artworks: self.update_artworks,
+            update_images: self.update_images,
         })
     }
 
@@ -134,12 +145,16 @@ impl Update {
 Usage: nyaspixdb update [ARGS]
 
 Arguments:
-  -h, --help        Print this help
-  -p, --pixiv       Path to pixiv folder (lookup for "pixiv" in environment variables if not set)
-  -d, --database    Path to database (create if not exist, default: "pixdb.json.zip")
-  -t, --timeout     Retry if timeout is reached (sec, default: 30)
-  -r, --retries     Reaching the maximum number of retries will interrupt the update (default: 4)
-        "#);
+  -h, --help                        Print this help
+  -p, --pixiv <path>                Path to pixiv folder (look for "pixiv" in env vars if not set)
+  -d, --database <path>             Path to database (create if not exist, default: "pixdb.json.zip")
+  -t, --timeout <int>               Retry if timeout is reached (sec, default: 30)
+  -r, --retries <int>               Interrupt the update if the maximum retries is reached (default: 4)
+      --update-artworks <y/n/f>     Update artwork from pixiv server (default: y)*
+      --update-images <y/n/f>       Update image information from image file (default: y)*
+
+*: The `f` option forces an update of all, including existing. 
+WARN: this may remove existing artwork info if the artwork was deleted on pixiv server."#);
     }
 }
 
@@ -238,6 +253,16 @@ fn is_arg_with_short(arg: &str, name: &str) -> bool {
                     return iter.next().is_none();
                 }
             }
+        }
+    }
+    false
+}
+
+/// for given `name` = "xyyy", check || args == "--xyyy"`
+fn is_arg(arg: &str, name: &str) -> bool {
+    if arg.starts_with("--") {
+        if arg.find(name) == Some(2) {
+            return true;
         }
     }
     false

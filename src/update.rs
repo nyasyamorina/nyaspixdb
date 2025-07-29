@@ -1,20 +1,68 @@
-use std::{fs::FileType, path::Path, collections::HashMap, io, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    path::Path,
+    time::Duration,
+};
 
+use image::{
+    DynamicImage,
+    GenericImageView,
+    ImageFormat,
+    ImageReader,
+};
 use regex::Regex;
-use reqwest::blocking::{Client, Response};
-use reqwest::header::HeaderValue;
-use reqwest::{header, StatusCode};
-use serde_json::{Value as JsonValue};
+use reqwest::{
+    blocking::{
+        Client,
+        Response,
+    },
+    header::{
+        self,
+        HeaderValue,
+    },
+    StatusCode,
+};
+use serde_json::Value as JsonValue;
 
 use crate::errors::{ExecError, LoadDatabaseError, SaveDatabaseError};
-use crate::database::{Artwork, Database, JsonObject, TagTranslations};
+use crate::database::{Database, JsonObject, TagTranslations};
 
+
+pub enum UpdateStrategy {
+    New,
+    Force,
+    Dont,
+}
+impl UpdateStrategy {
+    pub fn from_arg(arg: &str) -> Option<UpdateStrategy> {
+        if arg.starts_with('y') || arg.starts_with('Y') {
+            Some(UpdateStrategy::New)
+        } else if arg.starts_with('f') || arg.starts_with('F') {
+            Some(UpdateStrategy::Force)
+        } else if arg.starts_with('n') || arg.starts_with('N') {
+            Some(UpdateStrategy::Dont)
+        } else {
+            None
+        }
+    }
+
+    fn get_or_else<F: FnOnce() -> bool>(&self, f: F) -> bool {
+        match self {
+            UpdateStrategy::New => f(),
+            UpdateStrategy::Force => true,
+            UpdateStrategy::Dont => false,
+        }
+    }
+}
 
 pub struct Config {
     pub pixiv: String,
     pub database: String,
     pub timeout: Duration,
     pub retries: u32,
+    pub update_artworks: UpdateStrategy,
+    pub update_images: UpdateStrategy,
 }
 
 pub fn exec(config: Config) -> Result<(), ExecError> {
@@ -54,7 +102,7 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
             ExecError {}
         })?;
 
-    update(&mut database, &pixiv_folder, client, config.retries).map_err(|e| {
+    update(&mut database, &pixiv_folder, client, &config).map_err(|e| {
         _ = save_if_changed(&database, &config.database);
         e
     })?;
@@ -84,8 +132,9 @@ fn save_if_changed(database: &Database, path: &str) -> Result<(), ExecError> {
 
 
 struct PixivFolder {
+    path: String,
     image_count: usize,
-    images: HashMap<String, Vec<(String, FileType)>>,
+    images: HashMap<String, Vec<String>>,
 }
 impl PixivFolder {
     fn load(path: &str) -> io::Result<Self> {
@@ -112,24 +161,18 @@ impl PixivFolder {
                     continue;
                 },
             };
-            let file_type = match entry.file_type() {
-                Ok(t) => {
-                    t
-                },
-                Err(e) => {
-                    warn!("failed to get file type from \"{}\": {}", file_name, e);
-                    continue;
-                },
-            };
             let may_pid = parse_pid_regs.iter()
                 .find_map(|r| r.captures(file_name)
                     .and_then(|c| c.get(1)
                         .map(|m| m.as_str()))
                 );
             let pid = match may_pid {
-                Some(p) => p,
+                Some(p) => {
+                    debug!("parse pid {} in \"{}\"", p, file_name);
+                    p
+                },
                 None => {
-                    warn!("cannot parse pid in \"{}\"", file_name);
+                    info!("cannot parse pid in \"{}\"", file_name);
                     continue;
                 },
             };
@@ -137,16 +180,16 @@ impl PixivFolder {
 
             images.entry(pid.to_string())
                 .or_insert(Vec::new())
-                .push((file_name.to_string(), file_type));
+                .push(file_name.to_string());
             image_count += 1;
         }
 
-        Ok(Self { image_count, images })
+        Ok(Self { path: path.to_string(), image_count, images })
     }
 }
 
 
-fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, retries: u32) -> Result<(), ExecError> {
+fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, config: &Config) -> Result<(), ExecError> {
     let (
         mut artworks,
         mut tag_translations,
@@ -157,13 +200,31 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, r
     })?;
 
     for (pid, images) in pixiv_folder.images.iter() {
-        if !artworks.contains(pid) {
-            let json = get_ajax_json(&client, pid, retries)?;
-            let artwork = match json.reduce_to(&mut tag_translations) {
-                Ok(a) => a,
-                Err(_) => continue,
-            };
-            artworks.update(pid, artwork);
+        if config.update_artworks.get_or_else(|| !artworks.contains(pid)) {
+            let mut json = get_ajax_json(&client, pid, config.retries)?;
+            if json.reduce(&mut tag_translations) {
+                artworks.update(pid, json.entry);
+            }
+        }
+
+        for file_name in images.iter() {
+            if config.update_images.get_or_else(|| !image_infomations.contains(pid, file_name)) {
+                let (f, img) = match get_image_decoder(&pixiv_folder.path, file_name) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                let d = img.dimensions();
+                let l = if f == ImageFormat::Gif {
+                    None
+                } else {
+                    Some(count_luminances(img))
+                };
+                let img_info = build_img_info(f, d, l);
+                if let Err(_) = image_infomations.update(pid, file_name, img_info) {
+                    error!("invalid format in database");
+                    return Err(ExecError {})
+                }
+            }
         }
     }
     Ok(())
@@ -172,7 +233,7 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, r
 
 const AJAX: &str = "https://www.pixiv.net/ajax/illust/";
 
-fn get_ajax_json(client: &Client, pid: &str, retries: u32) -> Result<ResponseJson, ExecError> {
+fn get_ajax_json<'a>(client: &Client, pid: &'a str, retries: u32) -> Result<ResponseJson<'a>, ExecError> {
     let mut retry_count = 0;
     let url = [AJAX, pid].concat();
 
@@ -185,8 +246,8 @@ fn get_ajax_json(client: &Client, pid: &str, retries: u32) -> Result<ResponseJso
         }
         match client.get(&url).send() {
             Ok(r) => match r.status() {
-                StatusCode::NOT_FOUND => return Ok(ResponseJson::new_404()),
-                StatusCode::OK => if let Ok(j) = ResponseJson::new(r) {
+                StatusCode::NOT_FOUND => return Ok(ResponseJson::new_404(pid)),
+                StatusCode::OK => if let Ok(j) = ResponseJson::new(pid, r) {
                     return Ok(j);
                 },
                 _ => warn!("unexpect returned status code: {}", r.status()),
@@ -196,50 +257,59 @@ fn get_ajax_json(client: &Client, pid: &str, retries: u32) -> Result<ResponseJso
     }
 }
 
-struct ResponseJson {
+struct ResponseJson<'a> {
+    pid: &'a str,
     entry: JsonObject,
 }
-impl ResponseJson {
-    fn new(r: Response) -> Result<Self, ()> {
+impl<'a> ResponseJson<'a> {
+    fn new(pid: &'a str, r: Response) -> Result<Self, ()> {
         serde_json::from_reader(r)
-            .map_err(|e| warn!("failed to parse response json: {}", e))
-            .map(|j| Self { entry: j })
+            .map_err(|e| warn!("failed to parse response json from pid {}: {}", pid, e))
+            .map(|j| Self { pid, entry: j })
     }
 
-    fn new_404() -> Self {
+    fn new_404(pid: &'a str) -> Self {
         let mut jo = JsonObject::new();
         jo.insert("error".to_string(), true.into());
         jo.insert("message".to_string(), StatusCode::NOT_FOUND.as_str().into());
-        Self { entry: jo }
+        Self { pid, entry: jo }
     }
 
-    fn reduce_to(mut self, tag_translations: &mut TagTranslations) -> Result<Artwork, ()> {
-        let error = self.entry.get("error").and_then(|e| e.as_bool()).unwrap_or(false);
+    fn reduce(&mut self, tag_translations: &mut TagTranslations) -> bool {
+        let error = self.entry.get("error")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(false);
         if error {
-            let message = self.entry.get("message").and_then(|m| m.as_str()).unwrap_or("<no message>");
-            let mut jo = JsonObject::new();
-            jo.insert("error".to_string(), message.to_string().into());
-            return Ok(Artwork { entry: jo });
+            let message = self.entry.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("<no message>")
+                .to_string();
+            self.entry.clear();
+            self.entry.insert("error".to_string(), message.into());
+            return true;
         }
-
-        let mut body = self.entry.insert("body".to_string(), None::<()>.into())
+        let may_body = self.entry.remove("body")
             .and_then(|b| match b {
                 JsonValue::Object(o) => Some(o),
-                _ => None
-            })
-            .ok_or_else(|| {
-                error!("failed to find \"body\" key in response json");
-            })?;
+                _ => None,
+            });
+        self.entry = match may_body {
+            Some(b) => b,
+            None => {
+                error!("failed to find \"body\" key in response json from pid {}", self.pid);
+                return false
+            },
+        };
 
         const DROP_KEYS: &[&str] = &["zoneConfig", "noLoginData", "userIllusts", "extraData"];
         for key in DROP_KEYS {
-            body.remove(*key);
+            self.entry.remove(*key);
         }
-        match body.get_mut("tags") {
+        match self.entry.get_mut("tags") {
             Some(tags) => reduce_tags(tags, tag_translations),
             None => info!("missing \"tags\" key in artwork json"),
         }
-        Ok(Artwork { entry: body })
+        true
     }
 }
 
@@ -283,5 +353,57 @@ fn reduce_tags(tags: &mut JsonValue, tag_translations: &mut TagTranslations) {
                 tag_translations.update(tagtag, *trans);
             });
     }
-    *tags = JsonValue::Array(reduced);
+    *tags = reduced.into();
+}
+
+
+fn get_image_decoder(pixiv: &str, file_name: &str) -> Result<(ImageFormat, DynamicImage), ()> {
+    let image_path = Path::new(pixiv).join(file_name);
+    let img = ImageReader::open(image_path).map_err(|e| {
+        warn!("failed to open image file \"{}\": {}", file_name, e);
+        ()
+    })?;
+    let path_format = img.format();
+    let img = img.with_guessed_format().map_err(|e| {
+        warn!("failed to read image file \"{}\": {}", file_name, e);
+        ()
+    })?;
+    let guessed_format = img.format().ok_or_else(|| {
+        warn!("failed to determited image format in image file \"{}\"", file_name);
+        ()
+    })?;
+    if let Some(pf) = path_format {
+        if pf != guessed_format {
+            info!("image file \"{}\" has image format {}", file_name, guessed_format.extensions_str()[0]);
+        }
+    }
+    info!("decoding image \"{}\"", file_name);
+    let img = img.decode().map_err(|e| {
+        warn!("failed to decode image \"{}\": {}", file_name, e);
+        ()
+    })?;
+    Ok((guessed_format, img))
+}
+
+fn count_luminances(img: DynamicImage) -> [usize; 100] {
+    let mut counter = [0; 100];
+    img.into_luma16()
+        .iter()
+        .for_each(|l| {
+            const SCALAR: f32 = 100.0 / ((u16::MAX as f32) + 1.0);
+            let index = ((*l as f32) * SCALAR).floor() as usize;
+            counter[index] += 1;
+        });
+    counter
+}
+
+fn build_img_info(f: ImageFormat, d: (u32, u32), l: Option<[usize; 100]>) -> JsonObject {
+    let mut jo = JsonObject::new();
+    jo.insert("format".to_string(), f.extensions_str()[0].into());
+    jo.insert("width".to_string(), d.0.into());
+    jo.insert("height".to_string(), d.1.into());
+    if let Some(l) = l {
+        jo.insert("luminances".to_string(), l.into());
+    }
+    jo
 }

@@ -4,9 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+image = { version = "0.25.6", default-features = false, features = ["gif", "jpeg", "png"] }
 log = { version = "0.4.27", features = ["release_max_level_info"] }
 pretty_env_logger = "0.5.0"
 regex = "1.11.1"
-reqwest = { version = "0.12.22", features = ["blocking"] }
+reqwest = { version = "0.12.22", default-features = false, features = ["blocking", "system-proxy", "native-tls", "charset"] }
 serde_json = "1.0.141"
 singletonzip-rs = { git = "https://github.com/nyasyamorina/singletonzip-rs", version = "0.1.0" }
+
+[profile.release]
+strip = true
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

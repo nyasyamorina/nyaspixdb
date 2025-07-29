@@ -77,8 +77,8 @@ impl<'a> Artworks<'a> {
         self.entry.contains_key(pid)
     }
 
-    pub fn update(&mut self, pid: &str, artwork: Artwork) {
-        self.entry.insert(pid.to_string(), artwork.entry.into());
+    pub fn update(&mut self, pid: &str, artwork: JsonObject) {
+        self.entry.insert(pid.to_string(), artwork.into());
         *self.database_changed = true; // compare JsonObject is too complecate
     }
 }
@@ -104,8 +104,41 @@ pub struct ImageInfomations<'a> {
     entry: &'a mut JsonObject,
     database_changed: &'a mut bool,
 }
+impl<'a> ImageInfomations<'a>  {
+    pub fn contains(&self, pid: &str, file_name: &str) -> bool {
+        self.entry.get(pid)
+            .and_then(|imgs| imgs.as_array())
+            .and_then(|v| {
+                v.iter().find_map(|v| v.as_object()
+                    .and_then(|o| o.get("file"))
+                    .and_then(|f| f.as_str())
+                    .and_then(|f| if f.eq_ignore_ascii_case(file_name) { Some(()) } else { None })
+                )
+            })
+            .is_some()
+    }
 
+    pub fn update(&mut self, pid: &str, file_name: &str, mut img_info: JsonObject) -> Result<(), DatabaseFormatError> {
+        img_info.insert("file".to_string(), file_name.into());
+        let img_info = img_info.into();
 
-pub struct Artwork {
-    pub entry: JsonObject,
+        let v = self.entry.entry(pid)
+            .or_insert(Vec::<JsonValue>::new().into())
+            .as_array_mut()
+            .ok_or(DatabaseFormatError {})?;
+        let index = v.iter()
+            .enumerate()
+            .find_map(|(i, v)| {
+                v.as_object()
+                    .and_then(|o| o.get("file"))
+                    .and_then(|f| f.as_str())
+                    .and_then(|f| if f.eq_ignore_ascii_case(file_name) { Some(i) } else { None })
+            });
+        match index {
+            Some(i) => v[i] = img_info,
+            None => v.push(img_info),
+        }
+        *self.database_changed = true;
+        Ok(())
+    }
 }
