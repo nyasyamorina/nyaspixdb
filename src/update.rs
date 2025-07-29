@@ -47,6 +47,14 @@ impl UpdateStrategy {
         }
     }
 
+    fn get_or(&self, default: bool) -> bool {
+        match self {
+            UpdateStrategy::New => default,
+            UpdateStrategy::Force => true,
+            UpdateStrategy::Dont => false,
+        }
+    }
+
     fn get_or_else<F: FnOnce() -> bool>(&self, f: F) -> bool {
         match self {
             UpdateStrategy::New => f(),
@@ -60,6 +68,7 @@ pub struct Config {
     pub pixiv: String,
     pub database: String,
     pub timeout: Duration,
+    pub output: String,
     pub retries: u32,
     pub update_artworks: UpdateStrategy,
     pub update_images: UpdateStrategy,
@@ -84,6 +93,9 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
     } else {
         Database::new()
     };
+    if !config.output.eq_ignore_ascii_case(&config.database) {
+        database.changed = true;
+    }
 
     let pixiv_folder = PixivFolder::load(&config.pixiv).map_err(|e| {
         error!("failed to load images from pixiv folder \"{}\": {}", config.pixiv, e);
@@ -103,10 +115,10 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
         })?;
 
     update(&mut database, &pixiv_folder, client, &config).map_err(|e| {
-        _ = save_if_changed(&database, &config.database);
+        _ = save_if_changed(&database, &config.output);
         e
     })?;
-    save_if_changed(&database, &config.database)
+    save_if_changed(&database, &config.output)
 }
 
 fn save_if_changed(database: &Database, path: &str) -> Result<(), ExecError> {
@@ -198,6 +210,9 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
         error!("invalid format in database");
         ExecError {}
     })?;
+    if config.update_images.get_or(false) { // image infos are not worth to keep
+        image_infomations.clear();
+    }
 
     for (pid, images) in pixiv_folder.images.iter() {
         if config.update_artworks.get_or_else(|| !artworks.contains(pid)) {

@@ -23,7 +23,7 @@ impl Database {
         entry.insert("artworks".to_string(), JsonObject::new().into());
         entry.insert("tag_translations".to_string(), JsonObject::new().into());
         entry.insert("image_infomations".to_string(), JsonObject::new().into());
-        Self { changed: false, entry }
+        Self { changed: true, entry }
     }
 
     pub fn load(path: &Path) -> Result<Self, LoadDatabaseError> {
@@ -116,6 +116,13 @@ impl<'a> ImageInfomations<'a>  {
                 )
             })
             .is_some()
+    }
+
+    pub fn clear(&mut self) {
+        if !self.entry.is_empty() {
+            self.entry.clear();
+            *self.database_changed = true;
+        }
     }
 
     pub fn update(&mut self, pid: &str, file_name: &str, mut img_info: JsonObject) -> Result<(), DatabaseFormatError> {

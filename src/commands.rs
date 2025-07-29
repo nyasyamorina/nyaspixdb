@@ -54,7 +54,8 @@ Options:
 Commands:
     update      Update database
     search      Search artwork
-        "#);
+        
+NOTE: set env var "RUST_LOG" to "info" can show logging."#);
     }
 }
 
@@ -62,6 +63,7 @@ pub struct Update {
     pub help: bool,
     pub pixiv: Option<String>,
     pub database: Option<String>,
+    pub output: Option<String>,
     pub timeout: u32,
     pub retries: u32,
     pub update_artworks: UpdateStrategy,
@@ -73,6 +75,7 @@ impl Default for Update {
             help: false,
             pixiv: None,
             database: None,
+            output: None,
             timeout: 30,
             retries: 4,
             update_artworks: UpdateStrategy::New,
@@ -90,14 +93,20 @@ impl Update {
                 self.pixiv = iter.next().map(|s| s.clone());
             } else if is_arg_with_short(arg, "database") {
                 self.database = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "output"){
+                self.output = iter.next().map(|s| s.clone());
             } else if is_arg_with_short(arg, "timeout") {
-                self.timeout = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
+                let s = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.timeout = s.parse().map_err(|_|  UnexpectArg(s.clone()))?;
             } else if is_arg_with_short(arg, "retries") {
-                self.retries = iter.next().and_then(|s| s.parse().ok()).ok_or_else(||  UnexpectArg(arg.clone()))?;
+                let s = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.retries = s.parse().map_err(|_|  UnexpectArg(s.clone()))?;
             } else if is_arg(arg, "update-artworks") {
-                self.update_artworks = iter.next().and_then(|s| UpdateStrategy::from_arg(s)).ok_or_else(||  UnexpectArg(arg.clone()))?;
+                let s = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.update_artworks =UpdateStrategy::from_arg(s).ok_or_else(||  UnexpectArg(arg.clone()))?;
             } else if is_arg(arg, "update-images") {
-                self.update_images = iter.next().and_then(|s| UpdateStrategy::from_arg(s)).ok_or_else(||  UnexpectArg(arg.clone()))?;
+                let s = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.update_images =UpdateStrategy::from_arg(s).ok_or_else(||  UnexpectArg(arg.clone()))?
             } else {
                 return Err(UnexpectArg(arg.clone()));
             }
@@ -116,6 +125,7 @@ impl Update {
     }
 
     fn get_config(self) -> Result<UpdateConfig, ExecError> {
+        let database = self.database.unwrap_or_else(|| "pixdb.json.zip".to_string());
         Ok(UpdateConfig {
             pixiv: match self.pixiv {
                 Some(p) => p,
@@ -131,7 +141,8 @@ impl Update {
                     ExecError {}
                 })?
             },
-            database: self.database.unwrap_or_else(|| "pixdb.json.zip".to_string()),
+            output: self.output.unwrap_or(database.clone()),
+            database,
             timeout: Duration::from_secs(self.timeout as u64),
             retries: self.retries,
             update_artworks: self.update_artworks,
@@ -146,10 +157,12 @@ Usage: nyaspixdb update [ARGS]
 
 Arguments:
   -h, --help                        Print this help
-  -p, --pixiv <path>                Path to pixiv folder (look for "pixiv" in env vars if not set)
-  -d, --database <path>             Path to database (create if not exist, default: "pixdb.json.zip")
+  -p, --pixiv <path>                Path to pixiv folder, look for "pixiv" in env vars if not set
+  -d, --database <path>             Path to input database (default: "pixdb.json.zip")
+  -o, --output <path>               Path to output database, save to input database if not set,
+                                    create if not exist.
   -t, --timeout <int>               Retry if timeout is reached (sec, default: 30)
-  -r, --retries <int>               Interrupt the update if the maximum retries is reached (default: 4)
+  -r, --retries <int>               Stop the update if the maximum retries is reached (default: 4)
       --update-artworks <y/n/f>     Update artwork from pixiv server (default: y)*
       --update-images <y/n/f>       Update image information from image file (default: y)*
 
@@ -258,7 +271,7 @@ fn is_arg_with_short(arg: &str, name: &str) -> bool {
     false
 }
 
-/// for given `name` = "xyyy", check || args == "--xyyy"`
+/// for given `name` = "xyyy", check `args == "--xyyy"`
 fn is_arg(arg: &str, name: &str) -> bool {
     if arg.starts_with("--") {
         if arg.find(name) == Some(2) {
