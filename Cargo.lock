@@ -686,13 +686,14 @@ dependencies = [
 
 [[package]]
 name = "nyaspixdb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "log",
  "pretty_env_logger",
  "regex",
  "reqwest",
+ "same-file",
  "serde_json",
  "singletonzip-rs",
 ]
@@ -946,6 +947,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d3b2b1366ec20994f1fd18c3c594f05c5dd4bc44d8bb0c1c632c8d6829481f"
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,8 +1045,8 @@ checksum = "d66dc143e6b11c1eddc06d5c423cfc97062865baf299914ab64caa38182078fe"
 
 [[package]]
 name = "singletonzip-rs"
-version = "0.1.0"
-source = "git+https://github.com/nyasyamorina/singletonzip-rs#8dd12c2c6cfb4301d9cabf5c96a437d97ca5855e"
+version = "0.1.1"
+source = "git+https://github.com/nyasyamorina/singletonzip-rs#c1327c1d94654b5fcdbc53b7a649b0a2198d0fd3"
 dependencies = [
  "flate2",
 ]

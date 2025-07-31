@@ -4,11 +4,20 @@ use crate::errors::{
     UnexpectArg,
     ExecError,
 };
+use crate::search::{
+    self,
+    BrightnessChecker,
+    Config as SearchConfig,
+};
 use crate::update::{
     self,
     Config as UpdateConfig,
     UpdateStrategy,
 };
+
+
+const DEFAULT_DATABASE: &str = "pixdb.json.zip";
+const DEFAULT_SEARCH_OUTPUT: &str = "search-result.json";
 
 
 pub struct Noop {
@@ -46,7 +55,7 @@ impl Noop {
         println!(r#"nyas pixiv database engine
 
 Usage: nyaspixdb [COMMAND]
-       nyaspixdb [OPTIONS]
+       nyaspixdb [OPTS]
 
 Options:
   -h, --help    Print this help
@@ -54,7 +63,9 @@ Options:
 Commands:
     update      Update database
     search      Search artwork
-        
+
+WARN: input database zip file must has deflate as compression method.
+
 NOTE: set env var "RUST_LOG" to "info" can show logging."#);
     }
 }
@@ -119,28 +130,17 @@ impl Update {
             Self::print_help();
             return Ok(());
         }
-
         let config = self.get_config()?;
         update::exec(config)
     }
 
     fn get_config(self) -> Result<UpdateConfig, ExecError> {
-        let database = self.database.unwrap_or_else(|| "pixdb.json.zip".to_string());
+        let database = self.database.unwrap_or_else(|| DEFAULT_DATABASE.to_string());
         Ok(UpdateConfig {
-            pixiv: match self.pixiv {
-                Some(p) => p,
-                None => std::env::var("pixiv").map_err(|err| {
-                    match err {
-                        std::env::VarError::NotPresent => error!(
-                            "Pixiv folder must be specified by `-p` argument or \"pixiv\" in environment variables"
-                        ),
-                        std::env::VarError::NotUnicode(_) => error!(
-                            "\"pixiv\" in environment variables must be encoded in unicode"
-                        ),
-                    }
-                    ExecError {}
-                })?
-            },
+            pixiv: get_pixiv(self.pixiv).ok_or_else(|| {
+                error!("pixiv folder must be specified by `-p` argument or \"pixiv\" in env vars");
+                ExecError {}
+            })?,
             output: self.output.unwrap_or(database.clone()),
             database,
             timeout: Duration::from_secs(self.timeout as u64),
@@ -153,36 +153,48 @@ impl Update {
     fn print_help() {
         println!(r#"Upate database for given pixiv folder
 
-Usage: nyaspixdb update [ARGS]
+Usage: nyaspixdb update [ARGS] [OPTS]
 
 Arguments:
-  -h, --help                        Print this help
-  -p, --pixiv <path>                Path to pixiv folder, look for "pixiv" in env vars if not set
-  -d, --database <path>             Path to input database (default: "pixdb.json.zip")
-  -o, --output <path>               Path to output database, save to input database if not set,
-                                    create if not exist.
-  -t, --timeout <int>               Retry if timeout is reached (sec, default: 30)
-  -r, --retries <int>               Stop the update if the maximum retries is reached (default: 4)
-      --update-artworks <y/n/f>     Update artwork from pixiv server (default: y)*
-      --update-images <y/n/f>       Update image information from image file (default: y)*
+  -h, --help                Print this help
+  -p, --pixiv <path>        Path to pixiv folder, look for "pixiv" in env vars if not set
+  -d, --database <path>     Path to input database (default: "pixdb.json.zip")
+  -o, --output <path>       Path to output database, save to input database if not set,
+                            create if not exist.
+  -t, --timeout <int>       Retry if timeout is reached (sec, default: 30)
+  -r, --retries <int>       Stop the update if the maximum retries is reached (default: 4)
 
-*: The `f` option forces an update of all, including existing. 
+Options:
+  --update-artworks <y/n/f>     Update artwork from pixiv server (default: y)*
+  --update-images <y/n/f>       Update image information from image files (default: y)*
+
+*: The `f` option forces an update of all, including existing.
 WARN: this may remove existing artwork info if the artwork was deleted on pixiv server."#);
     }
 }
 
 pub struct Search {
     pub help: bool,
-    pub pixiv: Option<String>,
     pub database: Option<String>,
+    pub output: Option<String>,
+    pub continue_from: Option<String>,
+    pub pixiv: Option<String>,
+    pub image_output: Option<String>,
+
+    pub bright: Option<BrightnessChecker>,
     // TODO:
 }
 impl Default for Search {
     fn default() -> Self {
         return Search {
             help: false,
-            pixiv: None,
             database: None,
+            output: None,
+            continue_from: None,
+            pixiv: None,
+            image_output: None,
+
+            bright: None,
             // TODO:
         };
     }
@@ -193,10 +205,19 @@ impl Search {
         while let Some(arg) = iter.next() {
             if is_arg_with_short(arg, "help") {
                 self.help = true;
-            } else if is_arg_with_short(arg, "pixiv") {
-                self.pixiv = iter.next().map(|s| s.clone());
             } else if is_arg_with_short(arg, "database") {
                 self.database = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "output") {
+                self.output = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "continue") {
+                self.continue_from = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "pixiv") {
+                self.pixiv = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "image-output") {
+                self.image_output = iter.next().map(|s| s.clone());
+            } else if is_arg_with_short(arg, "bright") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.bright = Some(BrightnessChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
             } else {
                 return Err(UnexpectArg(arg.clone()));
             }
@@ -205,8 +226,77 @@ impl Search {
     }
 
     fn exec(self) -> Result<(), ExecError> {
-        Ok(())
-        // TODO:
+        if self.help {
+            Self::print_help();
+            return Ok(());
+        }
+        let config = self.get_config()?;
+        search::exec(config)
+    }
+
+    fn get_config(self) -> Result<SearchConfig, ExecError> {
+        Ok(SearchConfig {
+            database: self.database.unwrap_or_else(|| DEFAULT_DATABASE.to_string()),
+            output: self.output.unwrap_or_else(|| DEFAULT_SEARCH_OUTPUT.to_string()),
+            continue_from: self.continue_from,
+            pixiv_and_output: match self.image_output {
+                Some(o) => {
+                    match get_pixiv(self.pixiv) {
+                        Some(p) => Some((p, o)),
+                        None => {
+                            error!("coping images needs to specify pixiv folder by `-p` argument or \"pixiv\" in env vars");
+                            return Err(ExecError {});
+                        }
+                    }
+                },
+                None => None,
+            },
+
+            bright: self.bright.unwrap_or(BrightnessChecker::empty()),
+        })
+    }
+
+    fn print_help() {
+        println!(r#"Search database for given pixiv folder
+
+Usage: nyaspixdb search [ARGS] [OPTS]
+
+Arguments:
+  -h, --help                    Print this help
+  -d, --database <path>         Path to input database (default: "pixdb.json.zip")
+  -o, --output <path>           Path to output json (default: "search-result.json")
+  -c, --continue <path>         Path to search output, continue from the last search if set
+  -p, --pixiv <path>            Path to pixiv folder, look for "pixiv" in env vars if not set,
+                                only necessary if `--image-output` is set.
+  -i, --image-output <path>     Path to images copy output folder, no image copy if not set.
+
+  WARN: if `--image-output` is set, and no search options are provided or not continue from the
+  last search, then the entire pixiv folder will be copied.
+
+Artwork search options:
+
+Image search options:
+  --bright <[CB][,[CB;P]]>      Brightness search, see explanation below
+
+Brightness search explain:
+  The search string consists of two parts: "Average" and "Proportion". At least one of them must be
+  provided, and connecte them with a ',' when both are provided.
+
+  <[CB][,[CB;P]]> symbols:
+    C: a '>' or a '<', indicates brighter or darker,
+    B: integer between 0 to 100, indicates the threshold brightness,
+    P: integer between 0 to 100, indicates the threshold proportion precentage.
+
+  The "Average" part [CB] selects images that brighter or darker than the given threshold.
+  The "Proportion" part [CB;P] selects images that is at least P% area is brighter or darker than
+  the given threshold.
+
+  Examples: 
+    ">75" means selects images that the average brightness is brighter than 75,
+    ">75;40" means selects images that more than 40% area is brighter than 75,
+    "<50,>30;50" means selects images that the average brightness is darker than 50, and more than
+    50% area is brighter than 30.
+"#);
     }
 }
 
@@ -279,4 +369,16 @@ fn is_arg(arg: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+fn get_pixiv(may_pixiv: Option<String>) -> Option<String> {
+    may_pixiv.or_else(|| match std::env::var("pixiv") {
+        Ok(s) => Some(s),
+        Err(e) => {
+            if let std::env::VarError::NotUnicode(_) = e {
+                warn!("found \"pixiv\" in env vars, but it did not contain valid unicode data")
+            }
+            None
+        }
+    })
 }

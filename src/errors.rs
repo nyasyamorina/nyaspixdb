@@ -1,3 +1,5 @@
+use std::fmt;
+
 #[derive(Debug)]
 pub struct UnexpectArg(pub String);
 
@@ -19,4 +21,12 @@ pub enum SaveDatabaseError {
 }
 
 #[derive(Debug)]
-pub struct DatabaseFormatError {}
+pub struct UnexpectValueType{
+    pub expect: &'static str,
+    pub path: String,
+}
+impl fmt::Display for UnexpectValueType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "expect {} for \"{}\"", self.expect, self.path)
+    }
+}

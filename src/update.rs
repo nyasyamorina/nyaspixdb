@@ -26,7 +26,7 @@ use reqwest::{
 use serde_json::Value as JsonValue;
 
 use crate::errors::{ExecError, LoadDatabaseError, SaveDatabaseError};
-use crate::database::{Database, JsonObject, TagTranslations};
+use crate::database::{Database, JsonObject, TagTranslationsMut};
 
 
 pub enum UpdateStrategy {
@@ -88,7 +88,7 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
             }
             ExecError {}
         })?;
-        info!("loading database \"{}\" success", config.database);
+        debug!("loading database \"{}\" success", config.database);
         db
     } else {
         Database::new()
@@ -115,19 +115,19 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
         })?;
 
     update(&mut database, &pixiv_folder, client, &config).map_err(|e| {
-        _ = save_if_changed(&database, &config.output);
+        _ = save(&database, &config.output);
         e
     })?;
-    save_if_changed(&database, &config.output)
+    save(&database, &config.output)
 }
 
-fn save_if_changed(database: &Database, path: &str) -> Result<(), ExecError> {
+fn save(database: &Database, path: &str) -> Result<(), ExecError> {
     if database.changed {
-        debug!("saving database to \"{}\"", path);
-        database.save(Path::new(path)).map_err(|err| {
+        info!("saving database to \"{}\"", path);
+        database.save(path).map_err(|err| {
             match err {
                 SaveDatabaseError::FileError(err) => error!(
-                    "failed to open database file \"{}\": {}", path, err,
+                    "failed to create database file \"{}\": {}", path, err,
                 ),
                 SaveDatabaseError::JsonError(err) => error!(
                     "faied to stringify database json: {}", err,
@@ -184,14 +184,14 @@ impl PixivFolder {
                     p
                 },
                 None => {
-                    info!("cannot parse pid in \"{}\"", file_name);
+                    warn!("cannot parse pid in \"{}\"", file_name);
                     continue;
                 },
             };
             assert!(pid.parse::<u64>().is_ok());
 
             images.entry(pid.to_string())
-                .or_insert(Vec::new())
+                .or_insert_with(|| Vec::new())
                 .push(file_name.to_string());
             image_count += 1;
         }
@@ -206,8 +206,8 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
         mut artworks,
         mut tag_translations,
         mut image_infomations
-    ) = database.slip_mut().map_err(|_| {
-        error!("invalid format in database");
+    ) = database.split_mut().map_err(|e| {
+        error!("{}: {}", Database::INVALID_FORMAT, e);
         ExecError {}
     })?;
     if config.update_images.get_or(false) { // image infos are not worth to keep
@@ -232,11 +232,11 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
                 let l = if f == ImageFormat::Gif {
                     None
                 } else {
-                    Some(count_luminances(img))
+                    Some(count_brightness(img))
                 };
                 let img_info = build_img_info(f, d, l);
-                if let Err(_) = image_infomations.update(pid, file_name, img_info) {
-                    error!("invalid format in database");
+                if let Err(e) = image_infomations.update(pid, file_name, img_info) {
+                    error!("{}: {}", Database::INVALID_FORMAT, e);
                     return Err(ExecError {})
                 }
             }
@@ -290,7 +290,7 @@ impl<'a> ResponseJson<'a> {
         Self { pid, entry: jo }
     }
 
-    fn reduce(&mut self, tag_translations: &mut TagTranslations) -> bool {
+    fn reduce(&mut self, tag_translations: &mut TagTranslationsMut) -> bool {
         let error = self.entry.get("error")
             .and_then(|e| e.as_bool())
             .unwrap_or(false);
@@ -320,35 +320,35 @@ impl<'a> ResponseJson<'a> {
         for key in DROP_KEYS {
             self.entry.remove(*key);
         }
-        match self.entry.get_mut("tags") {
-            Some(tags) => reduce_tags(tags, tag_translations),
-            None => info!("missing \"tags\" key in artwork json"),
+        match self.entry.get_mut(Database::ARTWORK_TAGS_KEY) {
+            Some(tags) => reduce_tags(self.pid, tags, tag_translations),
+            None => warn!("missing \"{}\" key in artwork json from pid {}", Database::ARTWORK_TAGS_KEY, self.pid),
         }
         true
     }
 }
 
-fn reduce_tags(tags: &mut JsonValue, tag_translations: &mut TagTranslations) {
+fn reduce_tags(pid: &str, tags: &mut JsonValue, tag_translations: &mut TagTranslationsMut) {
     let may_actual_tags = tags.as_object()
         .and_then(|o| o.get("tags"))
         .and_then(|t| t.as_array());
     let actual_tags = match may_actual_tags {
         Some(i) => i,
         None => {
-            info!("missing \"tags/tags\" array in artwork json");
+            warn!("missing \"tags/tags\" array in artwork json from pid {}", pid);
             return;
         },
     };
     let mut reduced = Vec::with_capacity(actual_tags.len());
 
-    for tag in actual_tags {
+    for (idx, tag) in actual_tags.iter().enumerate() {
         let may_tagtag = tag.as_object()
             .and_then(|o| o.get("tag"))
             .and_then(|t| t.as_str());
         let tagtag = match may_tagtag {
             Some(s) => s,
             None => {
-                info!("missing \"tags/tags/<array index>/tag\" string in artwork json");
+                warn!("missing \"tags/tags/[{}]/tag\" string in artwork json from pid {}", idx, pid);
                 continue;
             },
         };
@@ -389,7 +389,7 @@ fn get_image_decoder(pixiv: &str, file_name: &str) -> Result<(ImageFormat, Dynam
     })?;
     if let Some(pf) = path_format {
         if pf != guessed_format {
-            info!("image file \"{}\" has image format {}", file_name, guessed_format.extensions_str()[0]);
+            warn!("image file \"{}\" has image format {}", file_name, guessed_format.extensions_str()[0]);
         }
     }
     info!("decoding image \"{}\"", file_name);
@@ -400,7 +400,7 @@ fn get_image_decoder(pixiv: &str, file_name: &str) -> Result<(ImageFormat, Dynam
     Ok((guessed_format, img))
 }
 
-fn count_luminances(img: DynamicImage) -> [usize; 100] {
+fn count_brightness(img: DynamicImage) -> [usize; 100] {
     let mut counter = [0; 100];
     img.into_luma16()
         .iter()
@@ -418,7 +418,7 @@ fn build_img_info(f: ImageFormat, d: (u32, u32), l: Option<[usize; 100]>) -> Jso
     jo.insert("width".to_string(), d.0.into());
     jo.insert("height".to_string(), d.1.into());
     if let Some(l) = l {
-        jo.insert("luminances".to_string(), l.into());
+        jo.insert(Database::IMAGE_INFOMATION_BRIGHTNESS_KEY.to_string(), l.into());
     }
     jo
 }
