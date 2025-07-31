@@ -4,9 +4,13 @@ use crate::errors::{
     UnexpectArg,
     ExecError,
 };
+use crate::search::image_info::AspectRatioChecker;
 use crate::search::{
     self,
-    BrightnessChecker,
+    image_info::{
+        BrightnessChecker,
+        DimensionChecker,
+    },
     Config as SearchConfig,
 };
 use crate::update::{
@@ -182,6 +186,8 @@ pub struct Search {
     pub image_output: Option<String>,
 
     pub bright: Option<BrightnessChecker>,
+    pub dimension: Option<DimensionChecker>,
+    pub aspect_ratio: Option<AspectRatioChecker>,
     // TODO:
 }
 impl Default for Search {
@@ -195,6 +201,8 @@ impl Default for Search {
             image_output: None,
 
             bright: None,
+            dimension: None,
+            aspect_ratio: None,
             // TODO:
         };
     }
@@ -215,9 +223,15 @@ impl Search {
                 self.pixiv = iter.next().map(|s| s.clone());
             } else if is_arg_with_short(arg, "image-output") {
                 self.image_output = iter.next().map(|s| s.clone());
-            } else if is_arg_with_short(arg, "bright") {
+            } else if is_arg(arg, "bright") {
                 let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
                 self.bright = Some(BrightnessChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "dimension") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.dimension = Some(DimensionChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "aspect-ratio") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.aspect_ratio = Some(AspectRatioChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
             } else {
                 return Err(UnexpectArg(arg.clone()));
             }
@@ -253,6 +267,8 @@ impl Search {
             },
 
             bright: self.bright.unwrap_or(BrightnessChecker::empty()),
+            dimension: self.dimension.unwrap_or(DimensionChecker::empty()),
+            aspect_ratio: self.aspect_ratio.unwrap_or(AspectRatioChecker::empty()),
         })
     }
 
@@ -274,13 +290,16 @@ Arguments:
   last search, then the entire pixiv folder will be copied.
 
 Artwork search options:
+  <<<TODO>>>
 
 Image search options:
-  --bright <[CB][,[CB;P]]>      Brightness search, see explanation below
+  --bright <[CB][,[CB;P]]>          Brightness search, see explanation below
+  --dimension <[CS],[CS]>           Dimension search, see explanation below
+  --aspect-ratio <[S:S]..[S:S]>     Aspect ratio search, see explanation below
 
 Brightness search explain:
   The search string consists of two parts: "Average" and "Proportion". At least one of them must be
-  provided, and connecte them with a ',' when both are provided.
+  provided, and connecte them by a ',' when both are provided.
 
   <[CB][,[CB;P]]> symbols:
     C: a '>' or a '<', indicates brighter or darker,
@@ -296,6 +315,34 @@ Brightness search explain:
     ">75;40" means selects images that more than 40% area is brighter than 75,
     "<50,>30;50" means selects images that the average brightness is darker than 50, and more than
     50% area is brighter than 30.
+
+Dimension search explain:
+  The search string consists of two identical parts, the first is for width, and the second is for
+  height, each part can be a `[CS]` or empty, and connecte them by a ','.
+  See also: `--aspect-ratio`
+
+  <[CS],[CS]> symbols:
+    C: a '>' or a '<', indicates larger or smaller,
+    S: non-negative integer, indicates the threshold of this dimension.
+
+  Examples:
+    "<600," means select images that the width is smaller than 600 pix,
+    ",>900" means select images that the height is lager than 900 pix,
+    ">450,<800" means select images that this width is larger than 450 pix, and the height is 
+    smaller than 800 pix.
+
+Aspect ratio search explain:
+  The search string consists of a lower bound and a upper bound, each of them can be a ratio or
+  empty, and connecte them by "..". A ratio is two integers be connected with a ':', indicate the
+  width divided by the height.
+
+  <[S:S]..[S:S]> symbols:
+    S: non-negative integer.
+
+  Examples:
+    "4:3.." means selected images that wider than 4:3 ratio,
+    "..21:9" means selected images that shorter than 21:9 ratio,
+    "9:16..16:9" means selected images that the aspect ratio sit between 9:16 to 16:9
 "#);
     }
 }

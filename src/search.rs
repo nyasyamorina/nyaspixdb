@@ -7,6 +7,8 @@ use std::{
 use same_file::is_same_file;
 use serde_json::Value as JsonValue;
 
+pub mod image_info;
+
 use crate::{
     database::{
         Artworks,
@@ -17,204 +19,8 @@ use crate::{
     errors::{
         ExecError,
         LoadDatabaseError,
-    }
+    }, search::image_info::{AspectRatioChecker, BrightnessChecker, DimensionChecker, ImageInfoChecker}
 };
-
-
-pub struct BrightnessChecker {
-    average: Option<AverageBrightness>,
-    proportion: Option<ProportionBrightness>,
-}
-impl BrightnessChecker {
-    pub fn parse(arg: &str) -> Option<Self> {
-        if let Some(comma_idx) = arg.find(',') {
-            let (f, l) = arg.split_at(comma_idx);
-            let mut this = Self { average: None, proportion: None };
-            match AverageOrProportion::parse(f)? {
-                AverageOrProportion::Average(a) => this.average = Some(a),
-                AverageOrProportion::Proportion(p) => this.proportion = Some(p),
-            }
-            let l = unsafe { str::from_utf8_unchecked(&l.as_bytes()[1..]) }; // drop the starting comma
-            match AverageOrProportion::parse(l)? {
-                AverageOrProportion::Average(a) => {
-                    if this.average.is_some() {
-                        return None;
-                    }
-                    this.average = Some(a);
-                },
-                AverageOrProportion::Proportion(p) => {
-                    if this.proportion.is_some() {
-                        return None;
-                    }
-                    this.proportion = Some(p);
-                },
-            }
-            Some(this)
-        } else {
-            match AverageOrProportion::parse(arg)? {
-                AverageOrProportion::Average(a) => Some(BrightnessChecker { average: Some(a), proportion: None }),
-                AverageOrProportion::Proportion(p) => Some(BrightnessChecker { average: None, proportion: Some(p) }),
-            }
-        }
-    }
-
-    pub fn empty() -> Self {
-        Self { average: None, proportion: None }
-    }
-
-    fn check(&self, b: &[u64; 100]) -> bool {
-        if let Some(ref a) = self.average {
-            if !a.check(b) {
-                return false;
-            }
-        }
-        if let Some(ref p) = self.proportion {
-            if !p.check(b) {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-struct AverageBrightness {
-    comp: BrightnessCompare,
-    threshold: usize,
-}
-impl AverageBrightness {
-    fn parse(arg: &str) -> Option<Self> {
-        let mut iter = arg.as_bytes().iter();
-        let comp = BrightnessCompare::parse(*iter.next()?)?;
-        Some(Self { comp, threshold: parse_precentage_number(iter.as_slice())? })
-    }
-
-    fn check(&self, b: &[u64; 100]) -> bool {
-        let darker = sum(&b[0..self.threshold]);
-        let exact = b.get(self.threshold).unwrap_or(&0);
-        let brighter = sum(&b[self.threshold + 1 .. 100]);
-        match self.comp {
-            BrightnessCompare::Brighter => *exact + brighter >= darker,
-            BrightnessCompare::Darker => *exact + darker >= brighter,
-        }
-    }
-}
-
-struct ProportionBrightness {
-    comp: BrightnessCompare,
-    threshold: usize,
-    proportion: u64,
-}
-impl ProportionBrightness {
-    fn check(&self, b: &[u64; 100]) -> bool {
-        let darker = sum(&b[0..self.threshold]);
-        let exact = b.get(self.threshold).unwrap_or(&0);
-        let brighter = sum(&b[self.threshold + 1 .. 100]);
-        let (p, n) = match self.comp {
-            BrightnessCompare::Brighter => (brighter, darker),
-            BrightnessCompare::Darker => (darker, brighter),
-        };
-        (100 - self.proportion) * (p + *exact) >= self.proportion * n
-    }
-}
-
-enum AverageOrProportion {
-    Average(AverageBrightness),
-    Proportion(ProportionBrightness),
-}
-impl AverageOrProportion {
-    fn parse(arg: &str) -> Option<Self> {
-        let mut iter = arg.split(';');
-        let a = AverageBrightness::parse(iter.next()?)?;
-        if let Some(p) = iter.next() {
-            if iter.next().is_some() {
-                return None;
-            }
-            let p = parse_precentage_number(p.as_bytes())?;
-            Some(AverageOrProportion::Proportion(ProportionBrightness {
-                comp: a.comp, threshold: a.threshold, proportion: p as u64,
-            }))
-        } else {
-            Some(AverageOrProportion::Average(a))
-        }
-    }
-}
-
-enum BrightnessCompare {
-    Brighter,
-    Darker,
-}
-impl BrightnessCompare {
-    fn parse(c: u8) -> Option<Self> {
-        match c {
-            b'>' => Some(Self::Brighter),
-            b'<' => Some(Self::Darker),
-            _ => None,
-        }
-    }
-}
-
-fn parse_precentage_number(arg: &[u8]) -> Option<usize> {
-    let mut iter = arg.iter();
-    let mut threshold = 0;
-    while let Some(n) = iter.next() {
-        if !(b'0' <= *n && *n <= b'9') {
-            return None;
-        }
-        threshold = threshold * 10 + (*n - b'0') as u16;
-        if !(threshold <= 100) {
-            return None;
-        }
-    }
-    Some(threshold as usize)
-}
-
-struct ImageChecker {
-    bright_info: Box<[u64; 100]>,
-    bright: BrightnessChecker,
-}
-impl ImageChecker {
-    fn check(&mut self, pid: &str, img_info: &JsonObject) -> bool {
-        self.check_brightness(pid, img_info)
-    }
-
-    fn check_brightness(&mut self, pid: &str, img_info: &JsonObject) -> bool {
-        let mut has_correct_format = false;
-        let mut result = true;
-
-        if let Some(b) = img_info.get(Database::IMAGE_INFOMATION_BRIGHTNESS_KEY).and_then(|v| v.as_array()) {
-            has_correct_format = true;
-            let mut index = 0;
-            while index < 100 {
-                if let Some(bb) = b.get(index) {
-                    if let Some(bb) = bb.as_number().and_then(|n| n.as_u64()) {
-                        self.bright_info[index] = bb;
-                    } else {
-                        has_correct_format = false;
-                        self.bright_info[index] = 0;
-                    }
-                    index += 1;
-                } else {
-                    has_correct_format = false;
-                    break;
-                }
-            }
-            self.bright_info[index..100].fill(0);
-
-            result = self.bright.check(&self.bright_info);
-        }
-
-        if !has_correct_format {
-            warn!(
-                "{}, except array cantains 100 not-negative integers for \"{}/{}/<array index>/{}\"",
-                Database::INVALID_FORMAT,
-                Database::IMAGE_INFOMATIONS_KEY,
-                pid,
-                Database::IMAGE_INFOMATION_BRIGHTNESS_KEY,
-            );
-        }
-        result
-    }
-}
 
 
 pub struct Config {
@@ -224,6 +30,8 @@ pub struct Config {
     pub pixiv_and_output: Option<(String, String)>,
 
     pub bright: BrightnessChecker,
+    pub dimension: DimensionChecker,
+    pub aspect_ratio: AspectRatioChecker,
 }
 
 pub fn exec(config: Config) -> Result<(), ExecError> {
@@ -244,15 +52,20 @@ pub fn exec(config: Config) -> Result<(), ExecError> {
         None => SearchResult::collect_from(&database)?,
     };
 
-    let image_checker = ImageChecker {
-        bright_info: unsafe { Box::new_uninit().assume_init() },
-        bright: config.bright,
-    };
+    let image_info_checker = ImageInfoChecker::new(
+        config.bright,
+        config.dimension,
+        config.aspect_ratio,
+    );
 
-    search(database, &mut result, image_checker).map_err(|e| {
-        _ = save(&result, &config.output, config.pixiv_and_output.as_ref());
-        e
-    })?;
+    if image_info_checker.is_unpassable() {
+        result.pid_images.clear();
+    } else {
+        search(database, &mut result, image_info_checker).map_err(|e| {
+            _ = save(&result, &config.output, config.pixiv_and_output.as_ref());
+            e
+        })?;
+    }
     save(&result, &config.output, config.pixiv_and_output.as_ref())
 }
 
@@ -293,7 +106,7 @@ fn save(result: &SearchResult, result_output: &str, pixiv_and_output: Option<&(S
 }
 
 
-fn search(database: Database, result: &mut SearchResult, mut image_checker: ImageChecker) -> Result<(), ExecError> {
+fn search(database: Database, result: &mut SearchResult, mut image_info_checker: ImageInfoChecker) -> Result<(), ExecError> {
     let (
         artworks,
         tag_translations,
@@ -301,7 +114,7 @@ fn search(database: Database, result: &mut SearchResult, mut image_checker: Imag
     ) = database.split().unwrap();
 
     //result.remove_pids(&artworks);
-    result.remove_images(&image_informations, &mut image_checker);
+    result.remove_images(&image_informations, &mut image_info_checker);
     Ok(())
 }
 
@@ -461,13 +274,13 @@ impl SearchResult {
         }
     }
 
-    fn remove_images<'a>(&mut self, image_informations: &ImageInfomations<'a>, image_checker: &mut ImageChecker) {
+    fn remove_images<'a>(&mut self, image_infos: &ImageInfomations<'a>, image_info_checker: &mut ImageInfoChecker) {
         let mut remove_img_idxs = Vec::new();
         for (pid, images) in &mut self.pid_images {
             remove_img_idxs.clear();
 
             for (idx, image) in images.iter().enumerate() {
-                let image_info = match image_informations.get(pid, image) {
+                let image_info = match image_infos.get(pid, image) {
                     None => {
                         warn!(
                             "expect string value \"{}\" for \"{}/{}/<array index>/{}\"",
@@ -480,7 +293,7 @@ impl SearchResult {
                     },
                     Some(i) => i,
                 };
-                if !image_checker.check(pid, image_info) {
+                if !image_info_checker.check(pid, image_info) {
                     remove_img_idxs.push(idx);
                 }
             }
@@ -490,13 +303,4 @@ impl SearchResult {
             }
         }
     }
-}
-
-
-fn sum(b: &[u64]) -> u64 {
-    let mut total = 0;
-    for bb in b {
-        total += *bb;
-    }
-    total
 }

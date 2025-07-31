@@ -414,9 +414,9 @@ fn count_brightness(img: DynamicImage) -> [usize; 100] {
 
 fn build_img_info(f: ImageFormat, d: (u32, u32), l: Option<[usize; 100]>) -> JsonObject {
     let mut jo = JsonObject::new();
-    jo.insert("format".to_string(), f.extensions_str()[0].into());
-    jo.insert("width".to_string(), d.0.into());
-    jo.insert("height".to_string(), d.1.into());
+    jo.insert(Database::IMAGE_INFOMATION_IMAGE_FORMAT_KEY.to_string(), f.extensions_str()[0].into());
+    jo.insert(Database::IMAGE_INFOMATION_WIDTH_KEY.to_string(), d.0.into());
+    jo.insert(Database::IMAGE_INFOMATION_HEIGHT_KEY.to_string(), d.1.into());
     if let Some(l) = l {
         jo.insert(Database::IMAGE_INFOMATION_BRIGHTNESS_KEY.to_string(), l.into());
     }

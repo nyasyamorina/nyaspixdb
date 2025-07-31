@@ -27,6 +27,9 @@ impl Database {
     pub const IMAGE_INFOMATIONS_KEY: &str = "image_infomations";
     pub const IMAGE_INFOMATION_FILE_NAME_KEY: &str = "file";
     pub const IMAGE_INFOMATION_BRIGHTNESS_KEY: &str = "brightness";
+    pub const IMAGE_INFOMATION_WIDTH_KEY: &str = "width";
+    pub const IMAGE_INFOMATION_HEIGHT_KEY: &str = "height";
+    pub const IMAGE_INFOMATION_IMAGE_FORMAT_KEY: &str = "format";
 
     pub fn new() -> Self {
         let mut entry = JsonObject::new();
