@@ -1,22 +1,31 @@
 use std::time::Duration;
 
-use crate::errors::{
-    UnexpectArg,
-    ExecError,
-};
-use crate::search::image_info::AspectRatioChecker;
-use crate::search::{
-    self,
-    image_info::{
-        BrightnessChecker,
-        DimensionChecker,
+use crate::{
+    errors::{
+        UnexpectArg,
+        ExecError,
     },
-    Config as SearchConfig,
-};
-use crate::update::{
-    self,
-    Config as UpdateConfig,
-    UpdateStrategy,
+    search::{
+        self,
+        Config as SearchConfig,
+        artwork::{
+            RegexChecker,
+            UserIdChecker,
+            LikesChecker,
+            DateChecker,
+            TagsChecker,
+        },
+        image_info::{
+            AspectRatioChecker,
+            BrightnessChecker,
+            DimensionChecker,
+        },
+    },
+    update::{
+        self,
+        Config as UpdateConfig,
+        UpdateStrategy,
+    },
 };
 
 
@@ -185,10 +194,18 @@ pub struct Search {
     pub pixiv: Option<String>,
     pub image_output: Option<String>,
 
+    pub pid: Option<u32>,
+    pub title: Option<RegexChecker>,
+    pub user_id: Option<UserIdChecker>,
+    pub user: Option<RegexChecker>,
+    pub likes: Option<LikesChecker>,
+    pub date: Option<DateChecker>,
+    pub description: Option<RegexChecker>,
+    pub tags: TagsChecker,
+
     pub bright: Option<BrightnessChecker>,
     pub dimension: Option<DimensionChecker>,
     pub aspect_ratio: Option<AspectRatioChecker>,
-    // TODO:
 }
 impl Default for Search {
     fn default() -> Self {
@@ -200,10 +217,18 @@ impl Default for Search {
             pixiv: None,
             image_output: None,
 
+            pid: None,
+            title: None,
+            user_id: None,
+            user: None,
+            likes: None,
+            date: None,
+            description: None,
+            tags: TagsChecker::new(),
+
             bright: None,
             dimension: None,
             aspect_ratio: None,
-            // TODO:
         };
     }
 }
@@ -223,6 +248,30 @@ impl Search {
                 self.pixiv = iter.next().map(|s| s.clone());
             } else if is_arg_with_short(arg, "image-output") {
                 self.image_output = iter.next().map(|s| s.clone());
+            } else if is_arg(arg, "pid") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.pid = Some(arg.parse().map_err(|_| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "title") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.title = Some(RegexChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "userid") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.user_id = Some(UserIdChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "user") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.user = Some(RegexChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "likes") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.likes = Some(LikesChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "date") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.date = Some(DateChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "description") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.description = Some(RegexChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
+            } else if is_arg(arg, "tag") {
+                let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
+                self.tags.add(arg).ok_or_else(|| UnexpectArg(arg.clone()))?;
             } else if is_arg(arg, "bright") {
                 let arg = iter.next().ok_or_else(|| UnexpectArg(arg.clone()))?;
                 self.bright = Some(BrightnessChecker::parse(&arg).ok_or_else(|| UnexpectArg(arg.clone()))?);
@@ -266,9 +315,18 @@ impl Search {
                 None => None,
             },
 
-            bright: self.bright.unwrap_or(BrightnessChecker::empty()),
-            dimension: self.dimension.unwrap_or(DimensionChecker::empty()),
-            aspect_ratio: self.aspect_ratio.unwrap_or(AspectRatioChecker::empty()),
+            pid: self.pid,
+            title: self.title.unwrap_or_default(),
+            user_id: self.user_id.unwrap_or_default(),
+            user: self.user.unwrap_or_default(),
+            likes: self.likes.unwrap_or_default(),
+            date: self.date.unwrap_or_default(),
+            description: self.description.unwrap_or_default(),
+            tags: self.tags,
+
+            bright: self.bright.unwrap_or_default(),
+            dimension: self.dimension.unwrap_or_default(),
+            aspect_ratio: self.aspect_ratio.unwrap_or_default(),
         })
     }
 
@@ -284,25 +342,60 @@ Arguments:
   -c, --continue <path>         Path to search output, continue from the last search if set
   -p, --pixiv <path>            Path to pixiv folder, look for "pixiv" in env vars if not set,
                                 only necessary if `--image-output` is set.
-  -i, --image-output <path>     Path to images copy output folder, no image copy if not set.
+  -i, --image-output <path>     Path to images copy output folder, no image copy if not set
 
   WARN: if `--image-output` is set, and no search options are provided or not continue from the
   last search, then the entire pixiv folder will be copied.
 
 Artwork search options:
-  <<<TODO>>>
+  --pid <int>                   Search by the *exact* pid, other artwork search options will be
+                                ignored if set.
+  --title <regex>               Search artwork title by regex
+  --userid <int>                Search by the *exact* creator user id, the `--user` option will be
+                                ignored if set.
+  --user <regex>                Search creator user name or account by regex
+  --likes <CL>                  Likes search, see explanation below
+  --date <CYYYY-MM-DD...>       Date search, see explanation below
+  --description <regex>         Search artwork description by regex
+  --tag <regex> ...             Search tag by regex, there can be multiple this options, each one
+                                must match a different tag.
 
 Image search options:
   --bright <[CB][,[CB;P]]>          Brightness search, see explanation below
-  --dimension <[CS],[CS]>           Dimension search, see explanation below
-  --aspect-ratio <[S:S]..[S:S]>     Aspect ratio search, see explanation below
+  --dimension <[CW],[CH]>           Dimension search, see explanation below
+  --aspect-ratio <[W:H]..[W:H]>     Aspect ratio search, see explanation below
 
-Brightness search explain:
+Likes search `--likes` search:
+  The search string consists a '>' or '<', then followed by a non-negative integer.
+
+  <CL> symbols:
+    C: a '>' or '<', indicates bigger or smaller,
+    L: non-negative integer, indicates the threshold of the like count.
+
+  Examples:
+    ">5000" means selects artworks that has more than 5000 likes,
+    "<20000" means selects artworks that has less than 20000 likes.
+
+Date search `--likes` explain:
+  The search string consists a '>' or '<', then followed by a date time string. this search will
+  check both create time and upload time, one of them passes then the artwork passes.
+
+  <CYYYY-MM-DD...> symbols:
+    C: a '>' or '<', indicates after or before,
+    "YYYY-MM-DD..": the date time string, the most commonly used format is ISO-8601
+
+  Examples:
+    ">2017-09-10T08:00:00": selects artworks that created or uploaded after 2017-09-10T08:00:00
+    (local time),
+    "<2022-02-22T22:22:22Z": selects artworks that created or uploaded before 2022-02-22T22:22:22
+    (utc time)
+
+Brightness search `--bright` explain:
   The search string consists of two parts: "Average" and "Proportion". At least one of them must be
   provided, and connecte them by a ',' when both are provided.
 
   <[CB][,[CB;P]]> symbols:
-    C: a '>' or a '<', indicates brighter or darker,
+    C: a '>' or '<', indicates brighter or darker,
     B: integer between 0 to 100, indicates the threshold brightness,
     P: integer between 0 to 100, indicates the threshold proportion precentage.
 
@@ -316,14 +409,15 @@ Brightness search explain:
     "<50,>30;50" means selects images that the average brightness is darker than 50, and more than
     50% area is brighter than 30.
 
-Dimension search explain:
+Dimension search `--dimension` explain:
   The search string consists of two identical parts, the first is for width, and the second is for
-  height, each part can be a `[CS]` or empty, and connecte them by a ','.
+  height, each part can be empty to ignore corresponding side, and connecte them by a ','.
   See also: `--aspect-ratio`
 
-  <[CS],[CS]> symbols:
-    C: a '>' or a '<', indicates larger or smaller,
-    S: non-negative integer, indicates the threshold of this dimension.
+  <[CW],[CH]> symbols:
+    C: a '>' or '<', indicates larger or smaller,
+    W: non-negative integer, indicates the threshold of the width.
+    H: non-negative integer, indicates the threshold of the height.
 
   Examples:
     "<600," means select images that the width is smaller than 600 pix,
@@ -331,13 +425,14 @@ Dimension search explain:
     ">450,<800" means select images that this width is larger than 450 pix, and the height is 
     smaller than 800 pix.
 
-Aspect ratio search explain:
+Aspect ratio search `--aspect-ratio` explain:
   The search string consists of a lower bound and a upper bound, each of them can be a ratio or
   empty, and connecte them by "..". A ratio is two integers be connected with a ':', indicate the
   width divided by the height.
 
-  <[S:S]..[S:S]> symbols:
-    S: non-negative integer.
+  <[W:H]..[W:H]> symbols:
+    W: non-negative integer, indicates the width.
+    H: non-negative integer, indicates the height.
 
   Examples:
     "4:3.." means selected images that wider than 4:3 ratio,

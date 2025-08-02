@@ -25,8 +25,18 @@ use reqwest::{
 };
 use serde_json::Value as JsonValue;
 
-use crate::errors::{ExecError, LoadDatabaseError, SaveDatabaseError};
-use crate::database::{Database, JsonObject, TagTranslationsMut};
+use crate::{
+    errors::{
+        ExecError,
+        LoadDatabaseError,
+        SaveDatabaseError,
+    },
+    database::{
+        Database,
+        JsonObject,
+        TagTranslationsMut,
+    }
+};
 
 
 pub enum UpdateStrategy {
@@ -205,13 +215,13 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
     let (
         mut artworks,
         mut tag_translations,
-        mut image_infomations
+        mut image_informations
     ) = database.split_mut().map_err(|e| {
         error!("{}: {}", Database::INVALID_FORMAT, e);
         ExecError {}
     })?;
     if config.update_images.get_or(false) { // image infos are not worth to keep
-        image_infomations.clear();
+        image_informations.clear();
     }
 
     for (pid, images) in pixiv_folder.images.iter() {
@@ -223,7 +233,7 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
         }
 
         for file_name in images.iter() {
-            if config.update_images.get_or_else(|| !image_infomations.contains(pid, file_name)) {
+            if config.update_images.get_or_else(|| !image_informations.contains(pid, file_name)) {
                 let (f, img) = match get_image_decoder(&pixiv_folder.path, file_name) {
                     Ok(r) => r,
                     Err(_) => continue,
@@ -235,7 +245,7 @@ fn update(database: &mut Database, pixiv_folder: &PixivFolder, client: Client, c
                     Some(count_brightness(img))
                 };
                 let img_info = build_img_info(f, d, l);
-                if let Err(e) = image_infomations.update(pid, file_name, img_info) {
+                if let Err(e) = image_informations.update(pid, file_name, img_info) {
                     error!("{}: {}", Database::INVALID_FORMAT, e);
                     return Err(ExecError {})
                 }
@@ -277,6 +287,8 @@ struct ResponseJson<'a> {
     entry: JsonObject,
 }
 impl<'a> ResponseJson<'a> {
+    const DROP_KEYS: &'static [&'static str] = &["zoneConfig", "noLoginData", "userIllusts", "extraData", "urls"];
+
     fn new(pid: &'a str, r: Response) -> Result<Self, ()> {
         serde_json::from_reader(r)
             .map_err(|e| warn!("failed to parse response json from pid {}: {}", pid, e))
@@ -285,22 +297,23 @@ impl<'a> ResponseJson<'a> {
 
     fn new_404(pid: &'a str) -> Self {
         let mut jo = JsonObject::new();
-        jo.insert("error".to_string(), true.into());
-        jo.insert("message".to_string(), StatusCode::NOT_FOUND.as_str().into());
+        jo.insert(Database::ARTWORK_ERROR_KEY.to_string(), true.into());
+        jo.insert(Database::ARTWORK_ERROR_MESSAGE_KEY.to_string(), StatusCode::NOT_FOUND.as_str().into());
         Self { pid, entry: jo }
+        // note: this json will be reduced to {"error":"404"}
     }
 
     fn reduce(&mut self, tag_translations: &mut TagTranslationsMut) -> bool {
-        let error = self.entry.get("error")
+        let error = self.entry.get(Database::ARTWORK_ERROR_KEY)
             .and_then(|e| e.as_bool())
             .unwrap_or(false);
         if error {
-            let message = self.entry.get("message")
+            let message = self.entry.get(Database::ARTWORK_ERROR_MESSAGE_KEY)
                 .and_then(|m| m.as_str())
                 .unwrap_or("<no message>")
                 .to_string();
             self.entry.clear();
-            self.entry.insert("error".to_string(), message.into());
+            self.entry.insert(Database::ARTWORK_ERROR_KEY.to_string(), message.into());
             return true;
         }
         let may_body = self.entry.remove("body")
@@ -316,8 +329,7 @@ impl<'a> ResponseJson<'a> {
             },
         };
 
-        const DROP_KEYS: &[&str] = &["zoneConfig", "noLoginData", "userIllusts", "extraData"];
-        for key in DROP_KEYS {
+        for key in Self::DROP_KEYS {
             self.entry.remove(*key);
         }
         match self.entry.get_mut(Database::ARTWORK_TAGS_KEY) {
@@ -354,19 +366,22 @@ fn reduce_tags(pid: &str, tags: &mut JsonValue, tag_translations: &mut TagTransl
         };
         reduced.push(JsonValue::String(tagtag.to_string()));
 
-        tag.as_object()
+        let tanslation = tag.as_object()
             .unwrap()
             .get("translation")
             .and_then(|t| t.as_object())
             .and_then(|t| {
-                ["zh", "en"].iter().find_map(|lang| {
+                let expect_trans = ["zh", "en"].iter().find_map(|lang| {
                     t.get(*lang).and_then(|l| l.as_str())
+                });
+                expect_trans.or_else(|| { // find another language that not expect
+                    t.iter()
+                    .find_map(|p| {
+                        p.1.as_str()
+                    })
                 })
-            })
-            .iter()
-            .for_each(|trans| {
-                tag_translations.update(tagtag, *trans);
             });
+        tag_translations.update(tagtag, tanslation);
     }
     *tags = reduced.into();
 }
@@ -414,11 +429,11 @@ fn count_brightness(img: DynamicImage) -> [usize; 100] {
 
 fn build_img_info(f: ImageFormat, d: (u32, u32), l: Option<[usize; 100]>) -> JsonObject {
     let mut jo = JsonObject::new();
-    jo.insert(Database::IMAGE_INFOMATION_IMAGE_FORMAT_KEY.to_string(), f.extensions_str()[0].into());
-    jo.insert(Database::IMAGE_INFOMATION_WIDTH_KEY.to_string(), d.0.into());
-    jo.insert(Database::IMAGE_INFOMATION_HEIGHT_KEY.to_string(), d.1.into());
+    jo.insert(Database::IMAGE_INFORMATION_IMAGE_FORMAT_KEY.to_string(), f.extensions_str()[0].into());
+    jo.insert(Database::IMAGE_INFORMATION_WIDTH_KEY.to_string(), d.0.into());
+    jo.insert(Database::IMAGE_INFORMATION_HEIGHT_KEY.to_string(), d.1.into());
     if let Some(l) = l {
-        jo.insert(Database::IMAGE_INFOMATION_BRIGHTNESS_KEY.to_string(), l.into());
+        jo.insert(Database::IMAGE_INFORMATION_BRIGHTNESS_KEY.to_string(), l.into());
     }
     jo
 }

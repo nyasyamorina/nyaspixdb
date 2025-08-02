@@ -1,4 +1,13 @@
-use crate::database::{Database, JsonObject};
+use crate::{
+    database::{
+        Database,
+        JsonObject,
+    },
+    search::common::{
+        Comparesion,
+        ThresholdChecker,
+    }
+};
 
 
 pub struct BrightnessChecker {
@@ -32,14 +41,30 @@ impl BrightnessChecker {
             Some(this)
         } else {
             match AverageOrProportion::parse(arg)? {
-                AverageOrProportion::Average(a) => Some(BrightnessChecker { average: Some(a), proportion: None }),
-                AverageOrProportion::Proportion(p) => Some(BrightnessChecker { average: None, proportion: Some(p) }),
+                AverageOrProportion::Average(a) =>
+                    Some(BrightnessChecker { average: Some(a), proportion: None }),
+                AverageOrProportion::Proportion(p) =>
+                    Some(BrightnessChecker { average: None, proportion: Some(p) }),
             }
         }
     }
 
     pub fn empty() -> Self {
         Self { average: None, proportion: None }
+    }
+
+    fn reduce(&mut self) -> bool {
+        if let Some(a) = self.average.as_ref() {
+            if a.is_empty() {
+                self.average = None;
+            }
+        }
+        if let Some(p) = self.proportion.as_ref() {
+            if p.is_empty() {
+                self.proportion = None;
+            }
+        }
+        self.average.is_some() || self.proportion.is_some()
     }
 
     fn check(&self, b: &[u64; 100]) -> bool {
@@ -56,27 +81,34 @@ impl BrightnessChecker {
         true
     }
 }
+impl Default for BrightnessChecker {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
 
 struct AverageBrightness {
-    comp: Comparesion,
-    threshold: usize,
+    checker: ThresholdChecker,
 }
 impl AverageBrightness {
     fn parse(arg: &str) -> Option<Self> {
-        let mut iter = arg.as_bytes().iter();
-        let comp = Comparesion::parse(*iter.next()?)?;
-        let threshold = str::from_utf8(iter.as_slice()).ok().and_then(|s| s.parse().ok())?;
-        if threshold > 100 {
+        let checker = ThresholdChecker::parse(arg)?;
+        if checker.threshold > 100 {
             return None;
         }
-        Some(Self { comp, threshold })
+        Some(Self { checker })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.checker.is_empty()
     }
 
     fn check(&self, b: &[u64; 100]) -> bool {
-        let darker = sum(&b[0..self.threshold]);
-        let exact = b.get(self.threshold).unwrap_or(&0);
-        let brighter = sum(&b[self.threshold + 1 .. 100]);
-        match self.comp {
+        let t = self.checker.threshold as usize;
+        let darker = sum(&b[0..t]);
+        let exact = b.get(t).unwrap_or(&0);
+        let brighter = sum(&b[t + 1 .. 100]);
+        match self.checker.comp {
             Comparesion::Bigger => *exact + brighter >= darker,
             Comparesion::Smaller => *exact + darker >= brighter,
         }
@@ -84,20 +116,31 @@ impl AverageBrightness {
 }
 
 struct ProportionBrightness {
-    comp: Comparesion,
-    threshold: usize,
-    proportion: u64,
+    checker: ThresholdChecker,
+    proportion: u8,
 }
 impl ProportionBrightness {
+    fn is_empty(&self) -> bool {
+        if self.proportion < 100 {
+            return false;
+        }
+        match self.checker.comp {
+            Comparesion::Bigger => self.checker.threshold == 0,
+            Comparesion::Smaller => self.checker.threshold >= 100,
+        }
+    }
+
     fn check(&self, b: &[u64; 100]) -> bool {
-        let darker = sum(&b[0..self.threshold]);
-        let exact = b.get(self.threshold).unwrap_or(&0);
-        let brighter = sum(&b[self.threshold + 1 .. 100]);
-        let (p, n) = match self.comp {
+        let t = self.checker.threshold as usize;
+        let darker = sum(&b[0..t]);
+        let exact = b.get(t).unwrap_or(&0);
+        let brighter = sum(&b[t + 1 .. 100]);
+        let (p, n) = match self.checker.comp {
             Comparesion::Bigger => (brighter, darker),
             Comparesion::Smaller => (darker, brighter),
         };
-        (100 - self.proportion) * (p + *exact) >= self.proportion * n
+        let pp = self.proportion as u64;
+        (100 - pp) * (p + *exact) >= pp * n
     }
 }
 
@@ -118,7 +161,7 @@ impl AverageOrProportion {
                 return None;
             }
             Some(AverageOrProportion::Proportion(ProportionBrightness {
-                comp: a.comp, threshold: a.threshold, proportion,
+                checker: a.checker, proportion,
             }))
         } else {
             Some(AverageOrProportion::Average(a))
@@ -127,8 +170,8 @@ impl AverageOrProportion {
 }
 
 pub struct DimensionChecker {
-    width: Option<SizeChecker>,
-    height: Option<SizeChecker>,
+    width: Option<ThresholdChecker>,
+    height: Option<ThresholdChecker>,
 }
 impl DimensionChecker {
     pub fn parse(arg: &str) -> Option<Self> {
@@ -137,13 +180,13 @@ impl DimensionChecker {
         let width = if width_arg.is_empty() {
             None
         } else {
-            Some(SizeChecker::parse(width_arg)?)
+            Some(ThresholdChecker::parse(width_arg)?)
         };
         let height_arg = iter.next()?;
         let height = if height_arg.is_empty() {
             None
         } else {
-            Some(SizeChecker::parse(height_arg)?)
+            Some(ThresholdChecker::parse(height_arg)?)
         };
         if iter.next().is_some() {
             return None;
@@ -153,6 +196,20 @@ impl DimensionChecker {
 
     pub fn empty() -> Self {
         Self { width: None, height: None }
+    }
+
+    fn reduce(&mut self) -> bool {
+        if let Some(w) = self.width.as_ref() {
+            if w.is_empty() {
+                self.width = None;
+            }
+        }
+        if let Some(h) = self.height.as_ref() {
+            if h.is_empty() {
+                self.height = None;
+            }
+        }
+        self.width.is_some() || self.height.is_some()
     }
 
     fn is_unpassable(&self) -> bool {
@@ -183,31 +240,9 @@ impl DimensionChecker {
         true
     }
 }
-
-struct SizeChecker {
-    comp: Comparesion,
-    threshold: u32,
-}
-impl SizeChecker {
-    fn parse(arg: &str) -> Option<Self> {
-        let mut iter = arg.as_bytes().iter();
-        let comp = Comparesion::parse(*iter.next()?)?;
-        let threshold = str::from_utf8(iter.as_slice()).ok().and_then(|s| s.parse().ok())?;
-        Some(Self { comp, threshold })
-    }
-
-    fn is_unpassable(&self) -> bool {
-        match self.comp {
-            Comparesion::Bigger => self.threshold == u32::MAX,
-            Comparesion::Smaller => self.threshold == u32::MIN,
-        }
-    }
-
-    fn check(&self, size: u32) -> bool {
-        match self.comp {
-            Comparesion::Bigger => size >= self.threshold,
-            Comparesion::Smaller => size <= self.threshold,
-        }
+impl Default for DimensionChecker {
+    fn default() -> Self {
+        Self::empty()
     }
 }
 
@@ -240,6 +275,20 @@ impl AspectRatioChecker {
         Self { lower: None, upper: None }
     }
 
+    pub fn reduce(&mut self) -> bool {
+        if let Some(l) = self.lower.as_ref() {
+            if l.w == 0 {
+                self.lower = None;
+            }
+        }
+        if let Some(u) = self.upper.as_ref() {
+            if u.h == 0 {
+                self.upper = None;
+            }
+        }
+        self.lower.is_some() || self.upper.is_some()
+    }
+
     fn is_unpassable(&self) -> bool {
         if let Some(l) = self.lower.as_ref() {
             if let Some(u) = self.upper.as_ref() {
@@ -261,6 +310,11 @@ impl AspectRatioChecker {
             }
         }
         true
+    }
+}
+impl Default for AspectRatioChecker {
+    fn default() -> Self {
+        Self::empty()
     }
 }
 
@@ -289,64 +343,85 @@ impl Ratio {
     }
 }
 
-enum Comparesion {
-    Bigger,
-    Smaller,
-}
-impl Comparesion {
-    fn parse(c: u8) -> Option<Self> {
-        match c {
-            b'>' => Some(Self::Bigger),
-            b'<' => Some(Self::Smaller),
-            _ => None,
-        }
-    }
-}
 
 pub struct ImageInfoChecker {
+    missing_key_default: bool,
     bright_info: Box<[u64; 100]>,
-    bright: BrightnessChecker,
-    dimension: DimensionChecker,
-    aspect_ratio: AspectRatioChecker,
+    bright: Option<BrightnessChecker>,
+    dimension: Option<DimensionChecker>,
+    aspect_ratio: Option<AspectRatioChecker>,
 }
 impl ImageInfoChecker {
-    pub fn new(bright: BrightnessChecker, dimension: DimensionChecker, aspect_ratio: AspectRatioChecker) -> Self {
+    pub fn new(
+        missing_key_default: bool,
+        mut bright: BrightnessChecker,
+        mut dimension: DimensionChecker,
+        mut aspect_ratio: AspectRatioChecker,
+    ) -> Self {
+        let b = bright.reduce();
+        let d = dimension.reduce();
+        let a = aspect_ratio.reduce();
         Self {
+            missing_key_default,
             bright_info: unsafe { Box::new_uninit().assume_init() },
-            bright,
-            dimension,
-            aspect_ratio,
+            bright: if b { Some(bright) } else { None },
+            dimension: if d { Some(dimension) } else { None },
+            aspect_ratio: if a { Some(aspect_ratio) } else { None },
         }
     }
 
     pub fn is_unpassable(&self) -> bool {
-        self.dimension.is_unpassable() || self.aspect_ratio.is_unpassable()
+        if let Some(d) = self.dimension.as_ref() {
+            if d.is_unpassable() {
+                return true;
+            }
+        }
+        if let Some(a) = self.aspect_ratio.as_ref() {
+            if a.is_unpassable() {
+                return true;
+            }
+        }
+        false
     }
 
-    pub fn check(&mut self, pid: &str, img_info: &JsonObject) -> bool {
+    pub fn is_empty(&self) -> bool {
+        self.bright.is_none() && self.dimension.is_none() && self.aspect_ratio.is_none()
+    }
+
+    pub fn check(&mut self, pid: &str, idx: usize, img_info: &JsonObject) -> bool {
+        self.check_dimension(pid, idx, img_info) && self.check_brightness(pid, idx, img_info)
+    }
+
+    fn check_dimension(&self, pid: &str, idx: usize, img_info: &JsonObject) -> bool {
+        if self.dimension.is_none() && self.aspect_ratio.is_none() {
+            return true;
+        }
+
         let mut has_dimension = true;
-        let width = match img_info.get(Database::IMAGE_INFOMATION_WIDTH_KEY).and_then(|v| v.as_u64()) {
+        let width = match img_info.get(Database::IMAGE_INFORMATION_WIDTH_KEY).and_then(|v| v.as_u64()) {
             None => {
                 warn!(
-                    "{}, except unsigned integer for \"{}/{}/<array index>/{}\"",
+                    "{}, except unsigned integer for \"{}/{}/[{}]/{}\"",
                     Database::INVALID_FORMAT,
-                    Database::IMAGE_INFOMATIONS_KEY,
+                    Database::IMAGE_INFORMATIONS_KEY,
                     pid,
-                    Database::IMAGE_INFOMATION_WIDTH_KEY,
+                    idx,
+                    Database::IMAGE_INFORMATION_WIDTH_KEY,
                 );
                 has_dimension = false;
                 None
             },
             Some(w) => Some(w),
         };
-        let height = match img_info.get(Database::IMAGE_INFOMATION_HEIGHT_KEY).and_then(|v| v.as_u64()) {
+        let height = match img_info.get(Database::IMAGE_INFORMATION_HEIGHT_KEY).and_then(|v| v.as_u64()) {
             None => {
                 warn!(
-                    "{}, except unsigned integer for \"{}/{}/<array index>/{}\"",
+                    "{}, except unsigned integer for \"{}/{}/[{}]/{}\"",
                     Database::INVALID_FORMAT,
-                    Database::IMAGE_INFOMATIONS_KEY,
+                    Database::IMAGE_INFORMATIONS_KEY,
                     pid,
-                    Database::IMAGE_INFOMATION_HEIGHT_KEY,
+                    idx,
+                    Database::IMAGE_INFORMATION_HEIGHT_KEY,
                 );
                 has_dimension = false;
                 None
@@ -357,35 +432,48 @@ impl ImageInfoChecker {
         if has_dimension {
             let width = width.unwrap() as u32;
             let height = height.unwrap() as u32;
-            if !self.dimension.check(width, height) {
-                return false;
+            if let Some(d) = self.dimension.as_ref() {
+                if !d.check(width, height) {
+                    return false;
+                }
             }
-            if !self.aspect_ratio.check(&Ratio { w: width, h: height }) {
-                return false;
+            if let Some(a) = self.aspect_ratio.as_ref() {
+                if !a.check(&Ratio { w: width, h: height }) {
+                    return false;
+                }
             }
+            true
+        } else {
+            self.missing_key_default
         }
-        self.check_brightness(pid, img_info)
     }
 
-    fn check_brightness(&mut self, pid: &str, img_info: &JsonObject) -> bool {
+    fn check_brightness(&mut self, pid: &str, idx: usize, img_info: &JsonObject) -> bool {
+        let bright = match self.bright.as_ref() {
+            Some(b) => b,
+            None => return true,
+        };
+
         let mut has_correct_format = false;
         let mut result = true;
 
-        if let Some(f) = img_info.get(Database::IMAGE_INFOMATION_IMAGE_FORMAT_KEY).and_then(|v| v.as_str()) {
+        if let Some(f) = img_info.get(Database::IMAGE_INFORMATION_IMAGE_FORMAT_KEY).and_then(|v| v.as_str()) {
             if f.eq(image::ImageFormat::Gif.extensions_str()[0]) {
-                return true;
+                return self.missing_key_default;
             }
         } else {
             warn!(
-                "{}, except string for \"{}/{}/<array index>/{}\"",
+                "{}, except string for \"{}/{}/[{}]/{}\"",
                 Database::INVALID_FORMAT,
-                Database::IMAGE_INFOMATIONS_KEY,
+                Database::IMAGE_INFORMATIONS_KEY,
                 pid,
-                Database::IMAGE_INFOMATION_IMAGE_FORMAT_KEY,
+                idx,
+                Database::IMAGE_INFORMATION_IMAGE_FORMAT_KEY,
             );
+            return self.missing_key_default;
         }
 
-        if let Some(b) = img_info.get(Database::IMAGE_INFOMATION_BRIGHTNESS_KEY).and_then(|v| v.as_array()) {
+        if let Some(b) = img_info.get(Database::IMAGE_INFORMATION_BRIGHTNESS_KEY).and_then(|v| v.as_array()) {
             has_correct_format = true;
             let mut index = 0;
             while index < 100 {
@@ -404,16 +492,17 @@ impl ImageInfoChecker {
             }
             self.bright_info[index..100].fill(0);
 
-            result = self.bright.check(&self.bright_info);
+            result = bright.check(&self.bright_info);
         }
 
         if !has_correct_format {
             warn!(
-                "{}, except array cantains 100 not-negative integers for \"{}/{}/<array index>/{}\"",
+                "{}, except array cantains 100 not-negative integers for \"{}/{}/[{}]/{}\"",
                 Database::INVALID_FORMAT,
-                Database::IMAGE_INFOMATIONS_KEY,
+                Database::IMAGE_INFORMATIONS_KEY,
                 pid,
-                Database::IMAGE_INFOMATION_BRIGHTNESS_KEY,
+                idx,
+                Database::IMAGE_INFORMATION_BRIGHTNESS_KEY,
             );
         }
         result

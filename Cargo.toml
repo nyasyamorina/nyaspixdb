@@ -1,9 +1,10 @@
 [package]
 name = "nyaspixdb"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [dependencies]
+chrono = { version = "0.4.41", default-features = false, features = ["std", "clock"] }
 image = { version = "0.25.6", default-features = false, features = ["gif", "jpeg", "png"] }
 log = { version = "0.4.27", features = ["release_max_level_info"] }
 pretty_env_logger = "0.5.0"
