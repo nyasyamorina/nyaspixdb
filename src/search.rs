@@ -122,14 +122,23 @@ fn save(result: &SearchResult, result_output: &str, pixiv_and_output: Option<&(S
             ExecError {}
         })?;
 
-        match is_same_file(&["./", pixiv].concat(), &["./", image_output].concat()) {
+        match is_same_file(pixiv, image_output) {
             Ok(b) => if b {
                 warn!("pixiv folder and image output folder is the same, skip image coping");
                 return Ok(());
             },
             Err(e) => {
-                error!("failed to check folder \"{}\" or \"{}\": {}", pixiv, image_output, e);
-                return Err(ExecError {});
+                println!("failed to check folder \"{}\" and \"{}\" are the same or not: {}", pixiv, image_output, e);
+                println!("WARN: if \"{}\" and \"{}\" are the same, continue to copy may cause files to be trimmed", pixiv, image_output);
+                println!("continue to copy images? (y/n, default: n)");
+                let mut ans = String::new();
+                std::io::stdin().read_line(&mut ans).map_err(|e| {
+                    error!("failed to read standard input: {}", e);
+                    ExecError {}
+                })?;
+                if !ans.trim().starts_with('y') {
+                    return Ok(());
+                }
             },
         }
 
